@@ -60,7 +60,7 @@ test("publish: version already on the registry is a clean skip (exit 0, publishe
 
 test("workflow contract: inputs, outputs, gating, no job-level permissions", () => {
   const i = wf.on.workflow_call.inputs;
-  assert.deepEqual(Object.keys(i).sort(), ["create-release", "gate-commands", "install-command", "node-cache", "node-version", "release-notes", "tag-prefix", "verify-interval", "verify-timeout", "working-directory"]);
+  assert.deepEqual(Object.keys(i).sort(), ["create-release", "gate-commands", "install-command", "node-cache", "node-version", "release-notes", "tag-prefix", "verify-interval", "verify-late", "verify-timeout", "working-directory"]);
   assert.equal(i["create-release"].default, true);
   assert.equal(i["tag-prefix"].default, "v", "default keeps existing callers on v<version> tags");
   assert.equal(i["tag-prefix"].type, "string");
@@ -105,7 +105,11 @@ test("verification runs after publish and before the tag/release by-product", ()
   assert.equal(v.with.packages, "${{ steps.publish.outputs.name }}@${{ steps.publish.outputs.version }}");
   assert.equal(v.with["timeout-minutes"], "${{ inputs.verify-timeout }}");
   assert.equal(v.with["interval-seconds"], "${{ inputs.verify-interval }}");
+  assert.equal(v.with["late-minutes"], "${{ inputs.verify-late }}");
   const i = wf.on.workflow_call.inputs;
+  const action = parseDocument(fs.readFileSync(path.join(here, "..", ".github", "actions", "verify-published", "action.yml"), "utf8")).toJS();
+  assert.equal(i["verify-late"].default, action.inputs["late-minutes"].default, "same default as the action");
+  assert.equal(i["verify-late"].type, "string");
   assert.equal(i["verify-timeout"].default, "10");
   assert.equal(i["verify-interval"].default, "20");
   assert.equal(i["verify-timeout"].type, "string");

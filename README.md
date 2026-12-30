@@ -55,7 +55,7 @@ gets a new major (`v2`) and consumers migrate deliberately.
 `v1.1.0` is additive: new default-on behaviour (tag + Release) that needs a
 new caller permission, but callers that don't grant it keep publishing as
 before -- see "Permissions" below. The floating `v1` tag points at the latest
-`v1.x.y`.
+`v1.x.y`. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## The publish model: main is the release branch
 
@@ -248,8 +248,10 @@ gh run rerun <run-id> -R <owner>/<repo>
 ```
 
 Do this last: every push to `main` updates the PR, and its new commit needs a
-new approval. No personal access token or GitHub App is needed. Closing and
-reopening the PR also starts CI, but leaves the held runs behind as failed.
+new approval. Only the newest held run of each workflow counts, the one for the
+PR's current commit; older held runs stay in the list and can be ignored. No
+personal access token or GitHub App is needed. Closing and reopening the PR also
+starts CI, but leaves the held runs behind as failed.
 
 ## Consuming `npm-publish.yml`
 
@@ -265,7 +267,8 @@ Use the template above. Inputs (all optional):
 | `create-release` | `true` | After a successful publish, create tag `<tag-prefix><version>` (`v<version>` by default) + a GitHub Release. Needs the caller's `contents: write`; otherwise skips with a warning. |
 | `tag-prefix` | `"v"` | Prefix for that tag. Set it when `v<version>` tags are already taken, e.g. after a rename to a new scope that restarted the version line: `tag-prefix: "@scope/name@"` gives `@scope/name@1.2.3`. (Since v1.7.0.) |
 | `release-notes` | `"auto"` | `"auto"` = `gh release create --generate-notes`; `"none"` = a one-line body linking the npm page. |
-| `verify-timeout` | `"10"` | Minutes to poll the registry for the just-published version before it counts as late; the job fails 20 minutes after that (see "Verification"). |
+| `verify-timeout` | `"10"` | Minutes to poll the registry for the just-published version before it counts as late (a warning). See "Verification". |
+| `verify-late` | `"20"` | Minutes to keep polling after that before the job fails. `"0"` fails at `verify-timeout`. (Since v1.8.0.) |
 | `verify-interval` | `"20"` | Seconds between registry polls. |
 
 Outputs (use with `needs.publish.outputs.*`):
@@ -357,9 +360,10 @@ polling `npm view <name>@<version> version`.
 
 - **`npm-publish.yml`** does it itself: after a real publish (not on a no-op
   run) it polls for `verify-timeout` minutes (default 10) every
-  `verify-interval` seconds (default 20), then warns and polls for up to 20
-  more minutes, and fails the job if the version never appears. The tag + GitHub Release by-product runs *after* verification, so a
-  dropped publish never gets a tag or Release.
+  `verify-interval` seconds (default 20), then warns and polls for up to
+  `verify-late` more minutes (default 20), and fails the job if the version
+  never appears. The tag + GitHub Release by-product runs *after* verification,
+  so a dropped publish never gets a tag or Release.
 - **Inline and Changesets jobs** use the composite action
   `johnhenry/workflows/.github/actions/verify-published@v1` (dependency-free,
   needs only Node on the runner):
@@ -392,8 +396,9 @@ polling `npm view <name>@<version> version`.
 On failure it prints a table (`PACKAGE  VERSION  STATUS`, `MISSING` for the
 ones that never appeared), emits an error annotation per missing version, and
 fails. Re-dispatch the publish workflow to retry: already-published versions
-are skipped. Giving it nothing to verify is an error (exit 2), so a
-misconfigured step cannot pass silently. Guard the Changesets step with
+are skipped. Giving it nothing to verify, or a time that is not a number, is an
+error (exit 2), so a misconfigured step cannot pass silently or poll forever.
+Guard the Changesets step with
 `steps.<id>.outputs.published == 'true'` so it only runs after a real publish
 (on Version-PR runs the workspace versions are the old, already-published
 ones). Because `changesets/action` creates its own tags/Releases, verification
