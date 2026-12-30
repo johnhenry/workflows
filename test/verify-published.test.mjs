@@ -8,7 +8,7 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "../scripts/vendor/yaml.mjs";
-import { parsePackageSpecs, readWorkspacePackages, verifyPublished, formatTable } from "../.github/actions/verify-published/verify-published.mjs";
+import { parseDuration, parsePackageSpecs, readWorkspacePackages, verifyPublished, formatTable } from "../.github/actions/verify-published/verify-published.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const actionDir = path.join(here, "..", ".github", "actions", "verify-published");
@@ -115,6 +115,7 @@ function cli(env, { npmBody }) {
   const calls = path.join(d, "calls");
   fs.writeFileSync(calls, "");
   const r = spawnSync(process.execPath, [script], {
+    timeout: 30_000,
     cwd: env.VERIFY_ROOT ?? d,
     encoding: "utf8",
     env: { PATH: `${bin}:${process.env.PATH}`, HOME: d, CALLS: calls, VERIFY_INTERVAL: "0.05", VERIFY_TIMEOUT: "0.01", ...env },
@@ -169,6 +170,20 @@ test("CLI: nothing to verify is an error (misconfiguration must not pass silentl
   const r = cli({}, { npmBody: "exit 0" });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /no packages to verify/);
+});
+
+test("parseDuration: plain numbers only, empty means the default", () => {
+  assert.deepEqual(["0", "10", " 0.5 ", ".5", "", undefined].map((v) => parseDuration("x", v, 7)), [0, 10, 0.5, 0.5, 7, 7]);
+  for (const bad of ["abc", "10m", "-1", "NaN", "Infinity", "1,5", "."]) assert.throws(() => parseDuration("x", bad, 7), /x must be a number/, bad);
+});
+
+test("CLI: a setting that is not a number is refused before any poll (it polled forever)", () => {
+  for (const [key, input] of [["VERIFY_TIMEOUT", "timeout-minutes"], ["VERIFY_LATE", "late-minutes"], ["VERIFY_INTERVAL", "interval-seconds"]]) {
+    const r = cli({ VERIFY_PACKAGES: "foo@2.0.0", [key]: "10m" }, { npmBody: "exit 1" });
+    assert.equal(r.status, 2, key);
+    assert.match(r.stderr, new RegExp(`::error title=verify-published::${input} must be a number \\(0 or more\\), got "10m"`));
+    assert.deepEqual(r.calls, []);
+  }
 });
 
 test("action.yml contract", () => {

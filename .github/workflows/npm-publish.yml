@@ -104,12 +104,19 @@ on:
         description: >-
           Minutes to poll the registry for the just-published version
           (`npm view <name>@<version> version`) before it counts as late.
-          verify-published then keeps polling for its `late-minutes`
-          (default 20) before failing the job. The
-          tag/Release by-product is only created after verification passes.
+          The job then keeps polling for `verify-late` minutes before it
+          fails. The tag/Release by-product is only created after
+          verification passes.
         required: false
         type: string
         default: "10"
+      verify-late:
+        description: >-
+          Minutes to keep polling for a late version after verify-timeout,
+          before failing the job. "0" fails at verify-timeout.
+        required: false
+        type: string
+        default: "20"
       verify-interval:
         description: Seconds between registry polls during verification.
         required: false
@@ -246,6 +253,7 @@ jobs:
         with:
           packages: ${{ steps.publish.outputs.name }}@${{ steps.publish.outputs.version }}
           timeout-minutes: ${{ inputs.verify-timeout }}
+          late-minutes: ${{ inputs.verify-late }}
           interval-seconds: ${{ inputs.verify-interval }}
 
       - name: Tag and GitHub Release (by-product)

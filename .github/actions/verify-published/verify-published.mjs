@@ -14,7 +14,7 @@
  *   VERIFY_TIMEOUT          minutes until a version counts as late (default 10)
  *   VERIFY_LATE             minutes to keep polling for late ones (default 0; the action passes 20)
  *   VERIFY_INTERVAL         seconds between polls (default 20)
- * Exits 1 with a table when any package never appears.
+ * Exits 1 with a table when any package never appears, 2 on a wrong setting.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -45,6 +45,14 @@ export function parsePackageSpecs(text) {
     out.push({ name: spec.slice(0, at), version: spec.slice(at + 1) });
   }
   return out;
+}
+
+/** A setting in minutes or seconds. Anything but a plain number >= 0 throws: with NaN the polling would never end. */
+export function parseDuration(name, value, fallback) {
+  const text = String(value ?? "").trim();
+  if (text === "") return fallback;
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(text)) throw new Error(`${name} must be a number (0 or more), got "${text}"`);
+  return Number(text);
 }
 
 function expandWorkspacePattern(root, pattern) {
@@ -138,7 +146,11 @@ export function formatTable(results) {
 export async function main(env = process.env, io = { log: console.log, error: console.error }, injected = {}) {
   const fromWorkspaces = String(env.VERIFY_FROM_WORKSPACES ?? "").toLowerCase() === "true";
   let packages = [];
+  let timeoutMin, lateMin, intervalSec;
   try {
+    timeoutMin = parseDuration("timeout-minutes", env.VERIFY_TIMEOUT, 10);
+    lateMin = parseDuration("late-minutes", env.VERIFY_LATE, 0);
+    intervalSec = parseDuration("interval-seconds", env.VERIFY_INTERVAL, 20);
     packages = parsePackageSpecs(env.VERIFY_PACKAGES);
     if (fromWorkspaces) {
       const have = new Set(packages.map((p) => `${p.name}@${p.version}`));
@@ -154,9 +166,6 @@ export async function main(env = process.env, io = { log: console.log, error: co
     io.error("::error title=verify-published::no packages to verify (set `packages` or `from-workspaces: true`)");
     return 2;
   }
-  const timeoutMin = Number(env.VERIFY_TIMEOUT || 10);
-  const lateMin = Number(env.VERIFY_LATE || 0);
-  const intervalSec = Number(env.VERIFY_INTERVAL || 20);
   io.log(`Verifying ${packages.length} package(s) on the npm registry (timeout ${timeoutMin} min, then up to ${lateMin} min for late ones, every ${intervalSec}s)...`);
   const onLate = (late) => {
     for (const r of late) io.log(`::warning title=Late on the registry::${r.name}@${r.version} is not visible after ${timeoutMin} min; npm can be slow, polling for up to ${lateMin} more min`);
