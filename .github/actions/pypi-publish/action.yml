@@ -6,8 +6,8 @@ description: >-
   workflow filename). A reusable workflow from another repository makes
   job_workflow_ref point at johnhenry/workflows, which PyPI rejects as
   invalid-publisher; inside the caller's job it is the caller's own file.
-  Steps: version pre-flight (no-op when already on PyPI), gate, build,
-  publish with pypa/gh-action-pypi-publish, verify, then tag
+  Steps: version pre-flight (no-op when already on PyPI), gate, build, sign
+  PEP 740 attestations, upload with twine, verify, then tag
   <package-name>-v<version> plus a GitHub Release. The caller runs
   actions/checkout first and grants contents write and id-token write.
 
@@ -41,6 +41,13 @@ inputs:
       After a verified publish, create the tag <package-name>-v<version> and a
       GitHub Release. Needs contents write on the caller's job; without it the
       step skips with a warning. "true" or "false".
+    required: false
+    default: "true"
+  attestations:
+    description: >-
+      Sign the built files and upload PEP 740 attestations with them (Sigstore,
+      with the job's own OIDC identity). A signing error stops the run before
+      anything is uploaded, so a re-run is safe. "false" uploads without.
     required: false
     default: "true"
   verify-timeout:
@@ -135,6 +142,27 @@ runs:
         bash -e -o pipefail -c "$BUILD_COMMAND"
         ls -l dist
 
+    # PEP 740: one <file>.publish.attestation next to each distribution, signed
+    # with the job's OIDC token for Sigstore. The certificate names the CALLER's
+    # workflow file (this is a composite action), which is what PyPI compares
+    # with the trusted publisher. In its own venv, so that the signer's
+    # dependencies cannot change what the gate and the build installed.
+    - name: Sign attestations (PEP 740)
+      if: steps.check.outputs.exists == 'false' && inputs.attestations == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        python -m venv "$RUNNER_TEMP/pypi-attestations"
+        "$RUNNER_TEMP/pypi-attestations/bin/python" -m pip install --quiet 'pypi-attestations==0.0.32'
+        shopt -s nullglob
+        DISTS=(dist/*.whl dist/*.tar.gz)
+        if [ "${#DISTS[@]}" -eq 0 ]; then
+          echo "::error title=Nothing to sign::no .whl or .tar.gz in dist/"
+          exit 1
+        fi
+        "$RUNNER_TEMP/pypi-attestations/bin/python" -m pypi_attestations sign "${DISTS[@]}"
+        ls -l dist
+
     # Not pypa/gh-action-pypi-publish: that action resolves its Docker image from
     # GITHUB_ACTION_REPOSITORY, which inside a composite action is THIS repo
     # (ghcr.io/johnhenry/workflows:v1 -> "denied"). So do what it does: mint a
@@ -142,6 +170,8 @@ runs:
     # publishing; no stored secret) and upload with twine.
     - name: Publish to PyPI (trusted publishing)
       if: steps.check.outputs.exists == 'false'
+      env:
+        ATTESTATIONS: ${{ inputs.attestations }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
@@ -167,7 +197,10 @@ runs:
         PY
         )
         echo "::add-mask::$PYPI_TOKEN"
-        TWINE_USERNAME=__token__ TWINE_PASSWORD="$PYPI_TOKEN" python -m twine upload --non-interactive --skip-existing dist/*
+        ARGS=(--non-interactive --skip-existing)
+        # twine pairs every dist/<file> with its dist/<file>.publish.attestation.
+        if [ "$ATTESTATIONS" = "true" ]; then ARGS+=(--attestations); fi
+        TWINE_USERNAME=__token__ TWINE_PASSWORD="$PYPI_TOKEN" python -m twine upload "${ARGS[@]}" dist/*
 
     - name: Verify the version reached PyPI
       if: steps.check.outputs.exists == 'false'

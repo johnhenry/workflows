@@ -403,8 +403,10 @@ The `pypi-publish` composite action (`@v1`) does, in order:
    published, so the rest is skipped (the gate does not run either);
 3. run `gate-commands` (optional, newline-separated, in `working-directory`),
    then `build-command` (default `python -m build`, output in `dist/`);
-4. publish with `pypa/gh-action-pypi-publish` using **trusted publishing**
-   (no token or secret);
+4. sign the wheel and sdist (PEP 740 attestations, Sigstore) and upload them
+   with `twine` using **trusted publishing** (no token or secret);
+   `attestations: "false"` uploads without. PyPI shows the result under
+   "Provenance" on the file's page;
 5. verify the version appears on PyPI (polls every `verify-interval` seconds up
    to `verify-timeout` minutes), failing the run if it never does;
 6. create the tag `<package-name>-v<version>` and a GitHub Release through the
@@ -413,7 +415,7 @@ The `pypi-publish` composite action (`@v1`) does, in order:
 
 Inputs: `working-directory` (`.`), `python-version` (`3.12`), `package-name`
 (default: `[project].name`), `build-command`, `gate-commands` (default none),
-`create-release` (`"true"`), `verify-timeout` (`10`), `verify-interval` (`20`).
+`create-release` (`"true"`), `attestations` (`"true"`), `verify-timeout` (`10`), `verify-interval` (`20`).
 Outputs: `published`, `version`.
 
 Use it as a step of an **inline job** (not a reusable-workflow call):
