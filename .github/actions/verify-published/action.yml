@@ -23,9 +23,16 @@ inputs:
     required: false
     default: "false"
   timeout-minutes:
-    description: Minutes to keep polling before failing.
+    description: Minutes to poll before a version counts as late (a warning).
     required: false
     default: "10"
+  late-minutes:
+    description: >-
+      Minutes to keep polling for late versions after timeout-minutes, before
+      failing. npm has shown a good version more than 10 minutes after the
+      publish. "0" fails at timeout-minutes.
+    required: false
+    default: "20"
   interval-seconds:
     description: Seconds between polls.
     required: false
@@ -47,4 +54,5 @@ runs:
         VERIFY_PACKAGES: ${{ inputs.packages }}
         VERIFY_FROM_WORKSPACES: ${{ inputs.from-workspaces }}
         VERIFY_TIMEOUT: ${{ inputs.timeout-minutes }}
+        VERIFY_LATE: ${{ inputs.late-minutes }}
         VERIFY_INTERVAL: ${{ inputs.interval-seconds }}

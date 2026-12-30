@@ -59,6 +59,30 @@ test("never found: gives up after the timeout and reports it missing", async () 
   assert.match(formatTable(results), /a\s+1\.0\.0\s+MISSING/);
 });
 
+test("late: polling goes on after the timeout, says so once, and passes when the version appears", async () => {
+  // browsermesh-ingress 0.9.7 (2026-12-30): visible about a minute after the 10 minutes were over.
+  const clock = fakeClock();
+  const late = [];
+  const { missing } = await verifyPublished([{ name: "a", version: "1.0.0" }, { name: "b", version: "1.0.0" }], {
+    view: (n) => n === "a" || clock.now() >= 11 * 60_000,
+    timeoutMs: 600_000,
+    lateMs: 1_200_000,
+    intervalMs: 20_000,
+    onLate: (m) => late.push(m.map((r) => r.name)),
+    ...clock,
+  });
+  assert.equal(missing.length, 0);
+  assert.deepEqual(late, [["b"]]);
+  assert.equal(clock.now(), 11 * 60_000);
+});
+
+test("late: a version that never appears still fails, after timeout + late", async () => {
+  const clock = fakeClock();
+  const { missing } = await verifyPublished([{ name: "a", version: "1.0.0" }], { view: () => false, timeoutMs: 600_000, lateMs: 1_200_000, intervalMs: 20_000, ...clock });
+  assert.equal(missing.length, 1);
+  assert.equal(clock.now(), 30 * 60_000);
+});
+
 function mkMonorepo() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "vp-"));
   const w = (rel, obj) => {
@@ -120,7 +144,18 @@ test("CLI: never found -> exit 1, MISSING table, error annotation", () => {
   assert.match(r.stdout, /foo\s+2\.0\.0\s+MISSING/);
   assert.match(r.stdout, /bar\s+1\.0\.0\s+ok/);
   assert.match(r.stderr, /::error title=Not on registry::foo@2\.0\.0/);
-  assert.doesNotMatch(r.stderr, /bar@1\.0\.0 never/);
+  assert.doesNotMatch(r.stderr, /bar@1\.0\.0/);
+  assert.doesNotMatch(r.stdout, /::warning/, "no late period unless asked for");
+});
+
+test("CLI: VERIFY_LATE keeps polling with a warning, and the run is green", () => {
+  const r = cli(
+    { VERIFY_PACKAGES: "foo@2.0.0", VERIFY_TIMEOUT: "0.001", VERIFY_LATE: "1" },
+    { npmBody: 'n=$(wc -l < "$CALLS"); if [ "$n" -ge 4 ]; then echo 2.0.0; else exit 1; fi' },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.match(/::warning title=Late on the registry::foo@2\.0\.0/g)?.length, 1);
+  assert.match(r.stdout, /foo\s+2\.0\.0\s+ok \(4 polls\)/);
 });
 
 test("CLI: from-workspaces reads versions from the workspace package.json files", () => {
@@ -139,8 +174,10 @@ test("CLI: nothing to verify is an error (misconfiguration must not pass silentl
 test("action.yml contract", () => {
   const a = parseDocument(fs.readFileSync(path.join(actionDir, "action.yml"), "utf8")).toJS();
   assert.equal(a.runs.using, "composite");
-  assert.deepEqual(Object.keys(a.inputs).sort(), ["from-workspaces", "interval-seconds", "packages", "timeout-minutes", "working-directory"]);
+  assert.deepEqual(Object.keys(a.inputs).sort(), ["from-workspaces", "interval-seconds", "late-minutes", "packages", "timeout-minutes", "working-directory"]);
   assert.equal(a.inputs["timeout-minutes"].default, "10");
   assert.equal(a.inputs["interval-seconds"].default, "20");
+  assert.equal(a.inputs["late-minutes"].default, "20");
+  assert.equal(a.runs.steps[0].env.VERIFY_LATE, "${{ inputs.late-minutes }}");
   assert.match(a.runs.steps[0].run, /verify-published\.mjs/);
 });

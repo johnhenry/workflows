@@ -248,7 +248,7 @@ Use the template above. Inputs (all optional):
 | `create-release` | `true` | After a successful publish, create tag `<tag-prefix><version>` (`v<version>` by default) + a GitHub Release. Needs the caller's `contents: write`; otherwise skips with a warning. |
 | `tag-prefix` | `"v"` | Prefix for that tag. Set it when `v<version>` tags are already taken, e.g. after a rename to a new scope that restarted the version line: `tag-prefix: "@scope/name@"` gives `@scope/name@1.2.3`. (Since v1.7.0.) |
 | `release-notes` | `"auto"` | `"auto"` = `gh release create --generate-notes`; `"none"` = a one-line body linking the npm page. |
-| `verify-timeout` | `"10"` | Minutes to poll the registry for the just-published version before failing (see "Verification"). |
+| `verify-timeout` | `"10"` | Minutes to poll the registry for the just-published version before it counts as late; the job fails 20 minutes after that (see "Verification"). |
 | `verify-interval` | `"20"` | Seconds between registry polls. |
 
 Outputs (use with `needs.publish.outputs.*`):
@@ -340,8 +340,8 @@ polling `npm view <name>@<version> version`.
 
 - **`npm-publish.yml`** does it itself: after a real publish (not on a no-op
   run) it polls for `verify-timeout` minutes (default 10) every
-  `verify-interval` seconds (default 20) and fails the job if the version never
-  appears. The tag + GitHub Release by-product runs *after* verification, so a
+  `verify-interval` seconds (default 20), then warns and polls for up to 20
+  more minutes, and fails the job if the version never appears. The tag + GitHub Release by-product runs *after* verification, so a
   dropped publish never gets a tag or Release.
 - **Inline and Changesets jobs** use the composite action
   `johnhenry/workflows/.github/actions/verify-published@v1` (dependency-free,
@@ -367,7 +367,8 @@ polling `npm view <name>@<version> version`.
 |---|---|---|
 | `packages` | `""` | Newline-separated `name@version` list. |
 | `from-workspaces` | `"false"` | Also verify every non-private package in the root `workspaces` (globs and literal paths), at the version in its `package.json`. |
-| `timeout-minutes` | `"10"` | How long to keep polling. |
+| `timeout-minutes` | `"10"` | How long to poll before a version counts as late (a warning). |
+| `late-minutes` | `"20"` | How long to keep polling for late versions before failing. npm showed `@johnhenry/browsermesh-ingress` 0.9.7 about a minute after the 10 minutes were over (2026-12-30). `"0"` fails at `timeout-minutes`. A job-level `timeout-minutes` has to leave room for both. |
 | `interval-seconds` | `"20"` | Seconds between polls. |
 | `working-directory` | `"."` | Repo root used to resolve workspaces. |
 

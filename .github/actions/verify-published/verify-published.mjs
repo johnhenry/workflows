@@ -11,7 +11,8 @@
  *   VERIFY_PACKAGES         newline/comma separated `name@version` list
  *   VERIFY_FROM_WORKSPACES  "true" to read every non-private workspace package.json
  *   VERIFY_ROOT             repo root for workspaces (default: cwd)
- *   VERIFY_TIMEOUT          minutes to keep polling (default 10)
+ *   VERIFY_TIMEOUT          minutes until a version counts as late (default 10)
+ *   VERIFY_LATE             minutes to keep polling for late ones (default 0; the action passes 20)
  *   VERIFY_INTERVAL         seconds between polls (default 20)
  * Exits 1 with a table when any package never appears.
  */
@@ -89,12 +90,15 @@ export function readWorkspacePackages(root) {
 }
 
 /**
- * Poll until every package is visible or the timeout elapses.
+ * Poll until every package is visible or `timeoutMs + lateMs` elapses.
+ * `onLate(missing)` is called once when `timeoutMs` is over and polling goes on.
  * `view(name, version)` -> boolean|Promise<boolean>; `sleep(ms)`/`now()` injectable.
  */
 export async function verifyPublished(packages, opts = {}) {
   const {
     timeoutMs = 10 * 60_000,
+    lateMs = 0,
+    onLate = () => {},
     intervalMs = 20_000,
     view = npmView,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -102,13 +106,20 @@ export async function verifyPublished(packages, opts = {}) {
   } = opts;
   const results = packages.map((p) => ({ ...p, found: false, attempts: 0 }));
   const start = now();
+  let late = false;
   for (;;) {
     for (const r of results) {
       if (r.found) continue;
       r.attempts++;
       r.found = Boolean(await view(r.name, r.version));
     }
-    if (results.every((r) => r.found) || now() - start + intervalMs > timeoutMs) break;
+    if (results.every((r) => r.found)) break;
+    const next = now() - start + intervalMs;
+    if (next > timeoutMs + lateMs) break;
+    if (next > timeoutMs && !late) {
+      late = true;
+      onLate(results.filter((r) => !r.found));
+    }
     await sleep(intervalMs);
   }
   return { results, missing: results.filter((r) => !r.found) };
@@ -144,9 +155,13 @@ export async function main(env = process.env, io = { log: console.log, error: co
     return 2;
   }
   const timeoutMin = Number(env.VERIFY_TIMEOUT || 10);
+  const lateMin = Number(env.VERIFY_LATE || 0);
   const intervalSec = Number(env.VERIFY_INTERVAL || 20);
-  io.log(`Verifying ${packages.length} package(s) on the npm registry (timeout ${timeoutMin} min, every ${intervalSec}s)...`);
-  const { results, missing } = await verifyPublished(packages, { timeoutMs: timeoutMin * 60_000, intervalMs: intervalSec * 1000, ...injected });
+  io.log(`Verifying ${packages.length} package(s) on the npm registry (timeout ${timeoutMin} min, then up to ${lateMin} min for late ones, every ${intervalSec}s)...`);
+  const onLate = (late) => {
+    for (const r of late) io.log(`::warning title=Late on the registry::${r.name}@${r.version} is not visible after ${timeoutMin} min; npm can be slow, polling for up to ${lateMin} more min`);
+  };
+  const { results, missing } = await verifyPublished(packages, { timeoutMs: timeoutMin * 60_000, lateMs: lateMin * 60_000, intervalMs: intervalSec * 1000, onLate, ...injected });
   const table = formatTable(results);
   io.log(table);
   if (env.GITHUB_STEP_SUMMARY) {
@@ -155,9 +170,9 @@ export async function main(env = process.env, io = { log: console.log, error: co
     } catch {}
   }
   if (missing.length > 0) {
-    io.error(`\nNot visible on the npm registry after ${timeoutMin} min (${missing.length}):`);
-    for (const m of missing) io.error(`::error title=Not on registry::${m.name}@${m.version} never appeared on the npm registry although the publish step reported success`);
-    io.error("The publish step claimed success but the registry never stored these versions. Re-dispatch the publish workflow (already-published versions are skipped).");
+    io.error(`\nNot visible on the npm registry after ${timeoutMin + lateMin} min (${missing.length}):`);
+    for (const m of missing) io.error(`::error title=Not on registry::${m.name}@${m.version} did not appear on the npm registry within ${timeoutMin + lateMin} min although the publish step reported success`);
+    io.error("Check `npm view <name>@<version> version` first: the registry may only be slow. If the version is still missing, the publish was dropped: re-dispatch the publish workflow (already-published versions are skipped).");
     return 1;
   }
   io.log("\nAll packages verified on the registry.");
