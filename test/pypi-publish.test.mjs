@@ -17,10 +17,11 @@ const step = (prefix) => steps.find((s) => (s.name ?? "").startsWith(prefix));
 test("action contract: composite, inputs, outputs, run steps are bash in working-directory", () => {
   assert.equal(wf.runs.using, "composite");
   const i = wf.inputs;
-  assert.deepEqual(Object.keys(i).sort(), ["build-command", "create-release", "gate-commands", "package-name", "python-version", "verify-interval", "verify-timeout", "working-directory"]);
+  assert.deepEqual(Object.keys(i).sort(), ["attestations", "build-command", "create-release", "gate-commands", "package-name", "python-version", "verify-interval", "verify-timeout", "working-directory"]);
   assert.equal(i["python-version"].default, "3.12");
   assert.equal(i["build-command"].default, "python -m build");
   assert.equal(i["create-release"].default, "true");
+  assert.equal(i["attestations"].default, "true");
   assert.deepEqual(Object.keys(wf.outputs).sort(), ["published", "version"]);
   assert.ok(!steps.some((s) => (s.uses ?? "").startsWith("actions/checkout")), "the caller checks out");
   for (const s of steps.filter((x) => x.run)) {
@@ -32,9 +33,9 @@ test("action contract: composite, inputs, outputs, run steps are bash in working
 test("step order: check -> gate -> build -> publish -> verify -> tag/release, all gated on the PyPI check", () => {
   const names = steps.map((s) => s.name ?? s.uses);
   const idx = (p) => steps.findIndex((s) => (s.name ?? "").startsWith(p));
-  const order = ["Check whether", "Gate", "Build", "Publish to PyPI", "Verify the version", "Tag and GitHub Release"].map(idx);
+  const order = ["Check whether", "Gate", "Build", "Sign attestations", "Publish to PyPI", "Verify the version", "Tag and GitHub Release"].map(idx);
   assert.deepEqual([...order].sort((a, b) => a - b), order, names.join(" | "));
-  for (const p of ["Gate", "Build", "Publish to PyPI", "Verify the version", "Tag and GitHub Release"]) assert.match(step(p).if, /exists == 'false'/, p);
+  for (const p of ["Gate", "Build", "Sign attestations", "Publish to PyPI", "Verify the version", "Tag and GitHub Release"]) assert.match(step(p).if, /exists == 'false'/, p);
   const pub = step("Publish to PyPI");
   assert.equal(pub.uses, undefined, "pypa docker action cannot run nested in a composite action");
   assert.match(pub.run, /_\/oidc\/mint-token/);
@@ -104,4 +105,41 @@ test("verify: polls until the version appears; fails after the timeout", () => {
   const never = sandbox({ pyproject: PYPROJECT, codes: ["404"] }).run(step("Verify the version").run, { ...env, TIMEOUT_MIN: "0" });
   assert.equal(never.status, 1);
   assert.match(never.stdout, /title=Not on PyPI/);
+});
+
+/** Run the sign and upload steps with a fake `python` that records its calls. */
+function signAndUpload(files, attestations) {
+  const { d } = sandbox({ pyproject: PYPROJECT, codes: ["404"] });
+  fs.mkdirSync(path.join(d, "dist"));
+  for (const f of files) fs.writeFileSync(path.join(d, "dist", f), "x");
+  const fake = `#!/bin/bash
+echo "$*" >> "${d}/py.log"
+if [ "$2" = venv ]; then mkdir -p "$3/bin"; cp "$0" "$3/bin/python"; fi
+if [ "$3" = sign ]; then for f in "\${@:4}"; do echo sig > "$f.publish.attestation"; done; fi
+if [ "$1" = - ]; then cat >/dev/null; echo pypi-token; fi
+`;
+  fs.writeFileSync(path.join(d, "bin", "python"), fake, { mode: 0o755 });
+  const run = (script) =>
+    spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: d, encoding: "utf8", env: { ...process.env, PATH: `${path.join(d, "bin")}:${process.env.PATH}`, RUNNER_TEMP: d, ATTESTATIONS: attestations } });
+  const sign = attestations === "true" ? run(step("Sign attestations").run) : { status: 0 };
+  const upload = sign.status === 0 ? run(step("Publish to PyPI").run) : undefined;
+  return { sign, upload, calls: fs.readFileSync(path.join(d, "py.log"), "utf8") };
+}
+
+test("attestations: signs wheel and sdist only, then uploads them with --attestations", () => {
+  assert.match(step("Sign attestations").if, /inputs\.attestations == 'true'/);
+  const { sign, upload, calls } = signAndUpload(["a-1.0.0.tar.gz", "a-1.0.0-py3-none-any.whl", "notes.txt"], "true");
+  assert.equal(sign.status, 0, sign.stderr);
+  assert.equal(upload.status, 0, upload.stderr);
+  assert.match(calls, /-m pypi_attestations sign dist\/a-1\.0\.0-py3-none-any\.whl dist\/a-1\.0\.0\.tar\.gz\n/);
+  assert.match(calls, /-m twine upload --non-interactive --skip-existing --attestations .*a-1\.0\.0\.tar\.gz\.publish\.attestation/);
+});
+
+test('attestations: "false" uploads as before; an empty dist/ fails before the upload', () => {
+  const off = signAndUpload(["a-1.0.0.tar.gz"], "false");
+  assert.equal(off.upload.status, 0, off.upload.stderr);
+  assert.doesNotMatch(off.calls, /--attestations|pypi_attestations/);
+  const none = signAndUpload([], "true");
+  assert.equal(none.sign.status, 1);
+  assert.match(none.sign.stdout, /Nothing to sign/);
 });
