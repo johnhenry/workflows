@@ -8,6 +8,9 @@
 # tag and creates a GitHub Release per published package (changesets/action's
 # default `createGithubReleases: true`; needs `contents: write`).
 #
+# CI on the "Version Packages" PR waits for approval (it is opened by
+# github-actions[bot]): approve it on the PR page, or `gh run rerun <run-id>`.
+#
 # package.json needs:  "release": "npm run build && changeset publish"
 # (`changeset publish` skips versions already on the registry, so re-runs are safe).
 #
