@@ -103,7 +103,9 @@ on:
       verify-timeout:
         description: >-
           Minutes to poll the registry for the just-published version
-          (`npm view <name>@<version> version`) before failing the job. The
+          (`npm view <name>@<version> version`) before it counts as late.
+          verify-published then keeps polling for its `late-minutes`
+          (default 20) before failing the job. The
           tag/Release by-product is only created after verification passes.
         required: false
         type: string
