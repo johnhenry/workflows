@@ -234,6 +234,23 @@ already use, minus their repo-specific extras (math's JSR job, laya's macOS
 native-package job and `dry_run` input) which stay as additional jobs in those
 repos' own workflow.
 
+**CI on the "Version Packages" PR has to be approved.** The PR is opened with
+the Actions `GITHUB_TOKEN`, so GitHub creates its CI runs but holds them as
+`action_required` until someone with write access approves them
+([GitHub changelog, 2026-06-11](https://github.blog/changelog/2026-06-11-bot-created-pull-requests-can-run-workflows-if-approved/)).
+Until then the required `workflow-lint / lint` check is missing and the PR
+cannot be merged the normal way. Approve the runs on the PR page, or re-run
+them:
+
+```sh
+gh run list -R <owner>/<repo> --branch changeset-release/main --status action_required
+gh run rerun <run-id> -R <owner>/<repo>
+```
+
+Do this last: every push to `main` updates the PR, and its new commit needs a
+new approval. No personal access token or GitHub App is needed. Closing and
+reopening the PR also starts CI, but leaves the held runs behind as failed.
+
 ## Consuming `npm-publish.yml`
 
 Use the template above. Inputs (all optional):
